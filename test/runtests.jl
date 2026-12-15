@@ -13,7 +13,7 @@ include("Aqua.jl")
 DocMeta.setdocmeta!(TiffImages, :DocTestSetup, :(using TiffImages); recursive=true)
 doctest(TiffImages)
 
-_wrap(name) = "https://github.com/tlnagy/exampletiffs/blob/master/$name?raw=true"
+_wrap(name) = "https://raw.githubusercontent.com/tlnagy/exampletiffs/master/$name"
 
 using Downloads
 get_example(x) = Downloads.download(_wrap(x))
