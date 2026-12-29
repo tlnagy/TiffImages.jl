@@ -207,3 +207,14 @@ end
         end
     end
 end
+
+@testset "BGR channel order (#162)" begin
+    mktempdir() do dir
+        path = joinpath(dir, "bgr.tif")
+        img = [BGR{N0f8}(i/3, j/5, 0) for i in 1:2, j in 1:4]
+        for data in (img, cat(img, reverse(img; dims=2); dims=3))
+            TiffImages.save(path, data)
+            @test TiffImages.load(path) == data
+        end
+    end
+end
