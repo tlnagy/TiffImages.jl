@@ -196,7 +196,12 @@ function Base.write(io::Stream, img::I) where {I <: DenseTaggedImage{T, N}} wher
 
     # For offseted arrays, `axes(img, 3) == 1:length(ifds(img))` does not hold in general
     for (idx, ifd) in zip(axes(img, 3), N == 3 ? ifds(img) : [ifds(img)])
-        prev_ifd_record = _writeslice(pagecache, tf, view(img, :, :, idx), ifd, prev_ifd_record)
+        slice = view(img, :, :, idx)
+        # A TIFF RGB pixel stores red first even when the input stores blue first.
+        if T <: BGR
+            slice = RGB{eltype(T)}.(slice)
+        end
+        prev_ifd_record = _writeslice(pagecache, tf, slice, ifd, prev_ifd_record)
     end
 
     prev_ifd_record
