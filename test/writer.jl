@@ -144,6 +144,43 @@ end
     @test eltype(img3) == GrayA{N0f8}
 end
 
+@testset "BigTIFF container selection (#74)" begin
+    samples = (
+        Gray.(zeros(UInt8, 10, 10)),
+        rand(RGB{N0f8}, 8, 8),
+        Gray.(zeros(UInt8, 10, 10, 3)),
+        rand(RGB{N0f8}, 8, 8, 2),
+        Gray{Float64}.(rand(4, 5, 2)),
+        rand(Gray{N4f12}, 10, 10),
+        Gray{N7f1}.(rand(Bool, 16, 17)),
+    )
+
+    for data in samples
+        img = TiffImages.DenseTaggedImage(data)
+        path, io = mktemp()
+        close(io)
+        TiffImages.save(path, img)
+        @test TiffImages.offset(img) == UInt32
+        @test TiffImages._estimated_filesize(data, UInt32) == filesize(path)
+        rm(path)
+    end
+
+    # Classic TIFF can address files up to 4 GiB; one extra byte needs BigTIFF.
+    tiff_limit = UInt64(typemax(UInt32)) + 1
+    @test !TiffImages._needs_bigtiff(tiff_limit)
+    @test TiffImages._needs_bigtiff(tiff_limit + 1)
+
+    # Pixel payload just below the old 4 GiB check can still overflow once
+    # header and IFD bytes are included.
+    data = Gray.(zeros(UInt8, 8, 8, 2))
+    overhead = TiffImages._estimated_filesize(data, UInt32) - sizeof(eltype(data)) * length(data)
+    @test overhead > 0
+    pixel_bytes = tiff_limit - overhead + 1
+    @test pixel_bytes < typemax(UInt32) # old pixel-only check would keep classic TIFF
+    @test TiffImages._needs_bigtiff(pixel_bytes + overhead)
+    @test !TiffImages._needs_bigtiff(tiff_limit)
+end
+
 @testset "DenseTaggedImage with OffsetArray (#46)" begin
     for T in (Gray, RGB)
         data = OffsetArray(rand(T, 10, 10), -1, -1);
