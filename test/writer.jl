@@ -144,6 +144,91 @@ end
     @test eltype(img3) == GrayA{N0f8}
 end
 
+# Reports a huge shape without allocating pixels. Indexing throws so selection
+# cannot depend on pixel values.
+struct UnreadableArray{T, N} <: AbstractArray{T, N}
+    dims::NTuple{N, Int}
+end
+Base.size(A::UnreadableArray) = A.dims
+Base.getindex(::UnreadableArray, ::Int) = error("container selection must not read pixels")
+Base.getindex(::UnreadableArray{T, N}, ::Vararg{Int, N}) where {T, N} = error("container selection must not read pixels")
+
+function gray_dims_for_filesize(target::Integer, ndims_wanted::Int)
+    sample_dims = ndims_wanted == 2 ? (2, 2) : (2, 2, 1)
+    sample = UnreadableArray{Gray{N0f8}, ndims_wanted}(sample_dims)
+    overhead = TiffImages._estimated_filesize(sample, UInt32) - UInt64(length(sample))
+    pixels = UInt64(target) - overhead
+    pixels > 0 || error("target file size is smaller than TIFF overhead")
+    height = 1
+    width = Int(pixels)
+    width <= typemax(UInt32) || error("needed width does not fit in IMAGEWIDTH")
+    ndims_wanted == 2 ? (height, width) : (height, width, 1)
+end
+
+@testset "BigTIFF container selection (#74)" begin
+    samples = (
+        Gray.(zeros(UInt8, 10, 10)),
+        Gray.(zeros(UInt8, 3, 3)),
+        rand(RGB{N0f8}, 8, 8),
+        rand(GrayA{N0f8}, 4, 5),
+        rand(RGBA{N0f8}, 4, 5),
+        Gray.(zeros(UInt8, 10, 10, 3)),
+        rand(RGB{N0f8}, 8, 8, 2),
+        rand(RGBA{N0f8}, 4, 5, 2),
+        Gray{Float64}.(rand(4, 5, 2)),
+        rand(Gray{N4f12}, 10, 10),
+        Gray{N7f1}.(rand(Bool, 16, 17)),
+    )
+
+    for data in samples
+        img = TiffImages.DenseTaggedImage(data)
+        path, io = mktemp()
+        close(io)
+        TiffImages.save(path, img)
+        @test TiffImages.offset(img) == UInt32
+        @test TiffImages._estimated_filesize(data, UInt32) == filesize(path)
+        rm(path)
+    end
+
+    data2d = Gray.(zeros(UInt8, 6, 7))
+    data3d = Gray.(zeros(UInt8, 6, 7, 2))
+    @test TiffImages.offset(TiffImages.DenseTaggedImage(data2d, UInt32)) == UInt32
+    @test TiffImages.offset(TiffImages.DenseTaggedImage(data2d, UInt64)) == UInt64
+    @test TiffImages.offset(TiffImages.DenseTaggedImage(data3d, UInt32)) == UInt32
+    @test TiffImages.offset(TiffImages.DenseTaggedImage(data3d, UInt64)) == UInt64
+
+    for data in (data2d, data3d)
+        img = TiffImages.DenseTaggedImage(data, UInt64)
+        path, io = mktemp()
+        close(io)
+        TiffImages.save(path, img)
+        @test TiffImages.offset(img) == UInt64
+        @test TiffImages._estimated_filesize(data, UInt64) == filesize(path)
+        @test TiffImages.offset(TiffImages.load(path)) == UInt64
+        rm(path)
+    end
+
+    tiff_limit = TiffImages._tiff_max_filesize()
+    for nd in (2, 3)
+        exact = UnreadableArray{Gray{N0f8}, nd}(gray_dims_for_filesize(tiff_limit, nd))
+        over = UnreadableArray{Gray{N0f8}, nd}(gray_dims_for_filesize(tiff_limit + 1, nd))
+        @test TiffImages._estimated_filesize(exact, UInt32) == tiff_limit
+        @test TiffImages._select_offset(exact) == UInt32
+        @test TiffImages._estimated_filesize(over, UInt32) == tiff_limit + 1
+        @test TiffImages._select_offset(over) == UInt64
+    end
+
+    # Many tiny slices: pixel bytes stay well under 4 GiB, IFD overhead crosses it.
+    unit = UnreadableArray{Gray{N0f8}, 3}((1, 1, 1))
+    header = UInt64(sizeof(TiffImages.TiffFile{UInt32}()))
+    per_slice = TiffImages._estimated_filesize(unit, UInt32) - header
+    n_slices = Int(cld(tiff_limit - header + 1, per_slice))
+    many = UnreadableArray{Gray{N0f8}, 3}((1, 1, n_slices))
+    @test UInt64(length(many)) < tiff_limit
+    @test TiffImages._estimated_filesize(many, UInt32) > tiff_limit
+    @test TiffImages._select_offset(many) == UInt64
+end
+
 @testset "DenseTaggedImage with OffsetArray (#46)" begin
     for T in (Gray, RGB)
         data = OffsetArray(rand(T, 10, 10), -1, -1);

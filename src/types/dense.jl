@@ -58,8 +58,8 @@ end
 
 DenseTaggedImage(data::AbstractArray{T, 3}) where {T} = DenseTaggedImage(data, _constructifd(data))
 DenseTaggedImage(data::AbstractArray{T, 3}, ::Type{O}) where {T, O} = DenseTaggedImage(data, _constructifd(data, O))
-DenseTaggedImage(data::AbstractArray{T, 2}) where {T} = DenseTaggedImage(data, [_constructifd(data, UInt32)])
-DenseTaggedImage(data::AbstractArray{T, 2}, ::Type{O}) where {T, O} = DenseTaggedImage(data, [_constructifd(data, UInt32)])
+DenseTaggedImage(data::AbstractArray{T, 2}) where {T} = DenseTaggedImage(data, [_constructifd(data)])
+DenseTaggedImage(data::AbstractArray{T, 2}, ::Type{O}) where {T, O} = DenseTaggedImage(data, [_constructifd(data, O)])
 
 Base.size(t::DenseTaggedImage) = size(t.data)
 Base.axes(t::DenseTaggedImage) = axes(t.data)
@@ -83,17 +83,85 @@ while for BigTIFFs it will be UInt64.
 """
 offset(::DenseTaggedImage{T, N, O, AA}) where {T, N, O, AA} = O
 
-function _constructifd(data::AbstractArray{T, 3}) where T <: ColorOrTuple
+# Classic TIFF offsets are UInt32, so the last addressable byte is at offset
+# typemax(UInt32). A file of size typemax(UInt32) + 1 still fits.
+_tiff_max_filesize() = UInt64(typemax(UInt32)) + 1
+_needs_bigtiff(nbytes::Integer) = UInt64(nbytes) > _tiff_max_filesize()
+
+function _write_software_string(ifd::IFD)
+    version = "$(parentmodule(IFD)::Module).jl v$PKGVERSION"
+    SOFTWARE in ifd ? "$(ifd[SOFTWARE].data);$version" : version
+end
+
+"""
+    _ifd_with_write_tags(ifd)
+
+Return a copy of `ifd` with the tags `_writeslice` adds before writing an IFD.
+"""
+function _ifd_with_write_tags(ifd::IFD{O}) where {O <: Unsigned}
+    tmp = IFD(O)
+    for k in keys(ifd)
+        for tag in ifd[Iterable(k)]
+            tmp[Iterable(k)] = tag
+        end
+    end
+    tmp[COMPRESSION] = COMPRESSION_NONE
+    tmp[STRIPOFFSETS] = O(0)
+    tmp[STRIPBYTECOUNTS] = O(0)
+    tmp[SOFTWARE] = _write_software_string(ifd)
+    tmp
+end
+
+function _slice_nbytes(data::AbstractArray{T}, ifd::IFD) where {T}
+    if is_irregular_bps(ifd)
+        rows = UInt64(nrows(ifd))
+        columns = UInt64(ncols(ifd)) * UInt64(nsamples(ifd))
+        bps = UInt64(bitspersample(ifd))
+        rows * UInt64(cld(columns * bps, 8))
+    else
+        UInt64(sizeof(T)) * UInt64(length(data))
+    end
+end
+
+"""
+    _estimated_filesize(data, offset)
+
+Estimate the number of bytes that would be written for `data` as constructed,
+using `offset`. Includes the TIFF header, pixel payload, and IFDs with the tags
+added at write time. Tags added after construction are not included.
+"""
+function _estimated_filesize(data::AbstractArray{T, 2}, ::Type{O}) where {T <: ColorOrTuple, O <: Unsigned}
+    base_ifd = _constructifd(data, O)
+    ifd = _ifd_with_write_tags(base_ifd)
+    sizeof(TiffFile{O}()) + _slice_nbytes(data, base_ifd) + sizeof(ifd)
+end
+
+function _estimated_filesize(data::AbstractArray{T, 3}, ::Type{O}) where {T <: ColorOrTuple, O <: Unsigned}
+    sz = UInt64(sizeof(TiffFile{O}()))
+    isempty(axes(data, 3)) && return sz
+    slice = view(data, :, :, first(axes(data, 3)))
+    base_ifd = _constructifd(slice, O)
+    ifd = _ifd_with_write_tags(base_ifd)
+    sz + UInt64(length(axes(data, 3))) * (_slice_nbytes(slice, base_ifd) + sizeof(ifd))
+end
+
+function _select_offset(data::AbstractArray{<: ColorOrTuple})
     offset = UInt32
-    # this is only a crude estimate for the amount information that we can store
-    # in regular TIFF. The real value should take into account the size of the
-    # header, the size of a minimal set of tags in each IFDs. 
-    if sizeof(T) * length(data) >= typemax(offset)
+    if _needs_bigtiff(_estimated_filesize(data, UInt32))
         @info "Array too large to fit in standard TIFF container, switching to BigTIFF"
         offset = UInt64
     end
-    _constructifd(data, offset)
+    offset
 end
+
+function _constructifd(data::AbstractArray{T, 2}) where T <: ColorOrTuple
+    _constructifd(data, _select_offset(data))
+end
+
+function _constructifd(data::AbstractArray{T, 3}) where T <: ColorOrTuple
+    _constructifd(data, _select_offset(data))
+end
+
 """
     _constructifd(data, offset)
 
