@@ -59,7 +59,7 @@ end
 DenseTaggedImage(data::AbstractArray{T, 3}) where {T} = DenseTaggedImage(data, _constructifd(data))
 DenseTaggedImage(data::AbstractArray{T, 3}, ::Type{O}) where {T, O} = DenseTaggedImage(data, _constructifd(data, O))
 DenseTaggedImage(data::AbstractArray{T, 2}) where {T} = DenseTaggedImage(data, [_constructifd(data)])
-DenseTaggedImage(data::AbstractArray{T, 2}, ::Type{O}) where {T, O} = DenseTaggedImage(data, [_constructifd(data, UInt32)])
+DenseTaggedImage(data::AbstractArray{T, 2}, ::Type{O}) where {T, O} = DenseTaggedImage(data, [_constructifd(data, O)])
 
 Base.size(t::DenseTaggedImage) = size(t.data)
 Base.axes(t::DenseTaggedImage) = axes(t.data)
@@ -114,9 +114,10 @@ end
 
 function _slice_nbytes(data::AbstractArray{T}, ifd::IFD) where {T}
     if is_irregular_bps(ifd)
-        rows = nrows(ifd)
-        columns = ncols(ifd) * nsamples(ifd)
-        UInt64(rows) * UInt64(cld(columns * bitspersample(ifd), 8))
+        rows = UInt64(nrows(ifd))
+        columns = UInt64(ncols(ifd)) * UInt64(nsamples(ifd))
+        bps = UInt64(bitspersample(ifd))
+        rows * UInt64(cld(columns * bps, 8))
     else
         UInt64(sizeof(T)) * UInt64(length(data))
     end
@@ -125,8 +126,9 @@ end
 """
     _estimated_filesize(data, offset)
 
-Estimate the number of bytes `save` will write for `data` using `offset`.
-Includes the TIFF header, pixel payload, and IFDs with the tags added at write time.
+Estimate the number of bytes that would be written for `data` as constructed,
+using `offset`. Includes the TIFF header, pixel payload, and IFDs with the tags
+added at write time. Tags added after construction are not included.
 """
 function _estimated_filesize(data::AbstractArray{T, 2}, ::Type{O}) where {T <: ColorOrTuple, O <: Unsigned}
     base_ifd = _constructifd(data, O)
